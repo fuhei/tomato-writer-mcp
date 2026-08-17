@@ -34,6 +34,17 @@ export class TomatoApiError extends Error {
 export class TomatoClient {
   constructor(private readonly auth: TomatoAuth) {}
 
+  /** fetch 带 20s 超时，避免工具挂起。 */
+  private async fetchWithTimeout(input: string, init: RequestInit = {}): Promise<Response> {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 20_000);
+    try {
+      return await fetch(input, { ...init, signal: ac.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     return {
       Cookie: this.auth.cookie,
@@ -49,14 +60,14 @@ export class TomatoClient {
   /** GET，参数走 query string。 */
   async get(path: string, params: Params = {}): Promise<any> {
     const qs = new URLSearchParams({ ...COMMON, ...flatten(params) }).toString();
-    const res = await fetch(`${BASE}${path}?${qs}`, { headers: this.headers() });
+    const res = await this.fetchWithTimeout(`${BASE}${path}?${qs}`, { headers: this.headers() });
     return this.parse(res, path);
   }
 
   /** POST，参数走 application/x-www-form-urlencoded。 */
   async post(path: string, params: Params = {}): Promise<any> {
     const body = new URLSearchParams({ ...COMMON, ...flatten(params) }).toString();
-    const res = await fetch(`${BASE}${path}`, {
+    const res = await this.fetchWithTimeout(`${BASE}${path}`, {
       method: "POST",
       headers: this.headers({
         "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -64,6 +75,25 @@ export class TomatoClient {
       body,
     });
     return this.parse(res, path);
+  }
+
+  /** 上传图片（multipart file 字段 + watermark/ai_label query，无需签名）。返回平台图片 URI（pic_uri）。 */
+  async uploadPic(filePath: string): Promise<string> {
+    const fs = await import("node:fs/promises");
+    const buf = await fs.readFile(filePath);
+    const form = new FormData();
+    form.append("file", new Blob([buf]), "temp");
+    const qs = new URLSearchParams({
+      ...COMMON,
+      watermark: "false",
+      ai_label: "1",
+    }).toString();
+    const res = await this.fetchWithTimeout(`${BASE}/api/author/data/upload_pic_v2/v0/?${qs}`, {
+      method: "POST",
+      headers: this.headers(),
+      body: form,
+    });
+    return this.parse(res, "/api/author/data/upload_pic_v2/v0/");
   }
 
   private async parse(res: Response, path: string): Promise<any> {

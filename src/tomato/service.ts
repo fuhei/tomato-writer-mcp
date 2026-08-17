@@ -1,6 +1,6 @@
 /** 番茄作家后台业务封装：小说列表、阅读数据、建草稿、发布章节。 */
 
-import { TomatoClient } from "./client.js";
+import { TomatoClient, TomatoApiError } from "./client.js";
 import { loadAuth, getCurrentBookId } from "./config.js";
 
 export interface NovelSummary {
@@ -17,6 +17,16 @@ export interface DraftInfo {
   itemId: string;
   volumeId: string;
   volumeName: string;
+}
+
+/** 短篇草稿/作品条目（短篇是独立体系，不走 book/book_list）。 */
+export interface ShortStory {
+  item_id: string;
+  multi_title?: unknown;
+  word_number?: number;
+  create_time?: string;
+  modify_time?: string;
+  [k: string]: unknown;
 }
 
 export class NovelService {
@@ -110,6 +120,95 @@ export class NovelService {
       chapter_ad_types: "",
     });
     return { itemId: draft.itemId, timed, timerTime: timed ? opts.timerTime : undefined, data };
+  }
+
+  // ==================== 短篇（short_article，独立体系） ====================
+
+  /** 短篇草稿/作品列表（短篇不走 book/book_list）。 */
+  async listShortStories(): Promise<ShortStory[]> {
+    const data = await this.client.get("/api/author/short_article/draft_list/v0/", {
+      page_index: 0,
+      page_count: 50,
+    });
+    const list = (data?.item_list ?? []) as ShortStory[];
+    return list;
+  }
+
+  /** 短篇分类（主分类 + 情节/情绪/背景），category_id 用于 publishShortStory 的 category 数组。 */
+  async getShortCategories(): Promise<unknown> {
+    return this.client.get("/api/author/short_article/get_category_list/v1/", {});
+  }
+
+  /** 上传图片到番茄 CDN（经 client.uploadPic）。返回平台图片 URI（pic_uri）。 */
+  async uploadPic(filePath: string): Promise<string> {
+    const data: any = await this.client.uploadPic(filePath);
+    return String(data?.pic_uri || "");
+  }
+
+  /** AI 生成封面（ai_generate_simplified，服务端生成，返回 pic_uri 可直接作 thumb_uri）。content 传纯文本，内部会剥离 HTML。 */
+  async aiGenerateCover(opts: {
+    itemId: string;
+    title: string;
+    content: string;
+    width?: number;
+    height?: number;
+  }): Promise<string> {
+    const plain = opts.content
+      .replace(/<h3[^>]*>/gi, "\n")
+      .replace(/<p[^>]*>/gi, "")
+      .replace(/<\/p>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, "")
+      .trim();
+    const data = await this.client.post("/api/author/inset/ai_generate_simplified/v0/", {
+      book_id: "0",
+      item_id: opts.itemId,
+      content: plain,
+      title: opts.title,
+      width: String(opts.width ?? 1000),
+      height: String(opts.height ?? 1000),
+    });
+    return String(data?.ai_generate_inset?.pic_uri || "");
+  }
+
+  async publishShortStory(opts: {
+    itemId: string;
+    title?: string;
+    content: string;
+    category?: number[];
+    thumbUri?: string;
+    coverFile?: string;
+    aiCover?: boolean;
+    useAi?: number;
+  }): Promise<{ itemId: string; data: unknown }> {
+    let thumbUri = opts.thumbUri;
+    if (!thumbUri && opts.coverFile) {
+      thumbUri = await this.uploadPic(opts.coverFile);
+    }
+    if (!thumbUri && opts.aiCover && opts.title) {
+      thumbUri = await this.aiGenerateCover({ itemId: opts.itemId, title: opts.title, content: opts.content });
+    }
+    if (!thumbUri) {
+      // 与平台 -1006「请添加封面图」一致：发布必填封面
+      throw new TomatoApiError("/api/author/short_article/publish/v0/", -1006, "请添加封面图（传 thumb_uri / cover_file / use_ai_cover 之一）");
+    }
+    // 页面真实格式（HAR 2026-08-18）：category 纯字符串（"1048" 或逗号分隔）、sign_type=1、use_ai=2、activity_flag=0
+    const params: Record<string, string | number> = {
+      item_id: opts.itemId,
+      content: opts.content,
+      multi_title: opts.title ? JSON.stringify([opts.title]) : "",
+      category: opts.category?.length ? opts.category.join(",") : "",
+      sign_type: "1",
+      activity_flag: "0",
+      story_origin_divided_chapters: "0",
+      use_ai: String(opts.useAi ?? 2),
+    };
+    if (thumbUri) {
+      params.thumb_uri = thumbUri;
+      params.book_thumb_uri = thumbUri;
+    }
+    const data = await this.client.post("/api/author/short_article/publish/v0/", params);
+    return { itemId: opts.itemId, data };
   }
 }
 

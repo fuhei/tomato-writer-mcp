@@ -19,6 +19,7 @@ import type { McpTool } from "./tools/types.js";
 import { listNovels, switchNovel, getCurrentNovel } from "./tools/novels.js";
 import { getNovelStats, listChapters } from "./tools/stats.js";
 import { publishChapter } from "./tools/publishing.js";
+import { listShortStories, getShortCategories, publishShortStory } from "./tools/shorts.js";
 
 const tools: McpTool[] = [
   listNovels,
@@ -27,6 +28,9 @@ const tools: McpTool[] = [
   getNovelStats,
   listChapters,
   publishChapter,
+  listShortStories,
+  getShortCategories,
+  publishShortStory,
 ];
 const byName = new Map(tools.map((t) => [t.definition.name, t]));
 
